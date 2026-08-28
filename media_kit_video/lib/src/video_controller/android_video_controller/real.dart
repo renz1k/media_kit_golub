@@ -33,6 +33,8 @@ class AndroidVideoController extends PlatformVideoController {
   /// [Lock] used to synchronize [onLoadHooks], [onUnloadHooks] & [subscription].
   final lock = Lock();
 
+  bool isDisposed = false;
+
   NativePlayer get platform => player.platform as NativePlayer;
 
   Future<void> setProperty(String key, String value) async {
@@ -48,6 +50,7 @@ class AndroidVideoController extends PlatformVideoController {
   /// Listener for updating the --wid property.
   Future<void> widListener() {
     return lock.synchronized(() async {
+      if (isDisposed) return;
       final width = rect.value?.width.toInt() ?? 1;
       final height = rect.value?.height.toInt() ?? 1;
       final androidSurfaceSizeValue = [width, height].join('x');
@@ -70,8 +73,10 @@ class AndroidVideoController extends PlatformVideoController {
       );
       // Instead of seeking to the start (Duration.zero), seek to the current playback position
       // without jumping the user to the start of the media.
-      final currentPosition = player.state.position;
-      await player.seek(currentPosition);
+      try {
+        final currentPosition = player.state.position;
+        await player.seek(currentPosition);
+      } catch (_) {}
     });
   }
 
@@ -86,6 +91,7 @@ class AndroidVideoController extends PlatformVideoController {
     wid.addListener(widListener);
     videoParamsSubscription = player.stream.videoParams.listen(
       (event) => lock.synchronized(() async {
+        if (isDisposed) return;
         final int width;
         final int height;
         if (event.rotate == 0 || event.rotate == 180) {
@@ -100,7 +106,7 @@ class AndroidVideoController extends PlatformVideoController {
         final isZero = width == 0 || height == 0;
         final isSame = width == rect.value?.width.toInt() &&
             height == rect.value?.height.toInt();
-        if (isZero || isSame) {
+        if (isZero || isSame || isDisposed) {
           return;
         }
 
@@ -115,6 +121,7 @@ class AndroidVideoController extends PlatformVideoController {
           },
         );
 
+        if (isDisposed) return;
         rect.value = Rect.fromLTWH(
           0.0,
           0.0,
@@ -229,10 +236,11 @@ class AndroidVideoController extends PlatformVideoController {
 
   /// Disposes the instance. Releases allocated resources back to the system.
   Future<void> _dispose() async {
-    super.dispose();
-    wid.dispose();
-    wid.removeListener(widListener);
+    isDisposed = true;
     await videoParamsSubscription?.cancel();
+    wid.removeListener(widListener);
+    wid.dispose();
+    super.dispose();
     final handle = await player.handle;
     _controllers.remove(handle);
     await _channel.invokeMethod(
